@@ -10,8 +10,12 @@ function inferEcosystem(command: string): "npm" | "PyPI" | null {
     .basename(command)
     .toLowerCase()
     .replace(/\.cmd$/, "");
-  if (base === "npx") return "npm";
-  if (base === "uvx" || base === "pipx") return "PyPI";
+  if (base === "npx") {
+    return "npm";
+  }
+  if (base === "uvx" || base === "pipx") {
+    return "PyPI";
+  }
   return null;
 }
 
@@ -38,7 +42,9 @@ function parsePackage(
   ecosystem: "npm" | "PyPI",
 ): { name: string; version?: string } | null {
   const token = args.find((a) => typeof a === "string" && !a.startsWith("-"));
-  if (!token) return null;
+  if (!token) {
+    return null;
+  }
   return ecosystem === "npm" ? parseNpmPackage(token) : parsePypiPackage(token);
 }
 
@@ -48,7 +54,9 @@ async function queryOsv(
   version?: string,
 ): Promise<OsvVuln[]> {
   const payload: Record<string, unknown> = { package: { name, ecosystem } };
-  if (version) payload.version = version;
+  if (version) {
+    payload.version = version;
+  }
 
   const resp = await fetch(OSV_ENDPOINT, {
     method: "POST",

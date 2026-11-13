@@ -275,6 +275,12 @@ function appendProbeNote(
 export type DaemonStatus = {
   cli?: CliStatusSummary;
   logFile?: string;
+  extraResources?: {
+    agents: number;
+    skills: number;
+    rules: number;
+    commands: number;
+  };
   service: {
     label: string;
     loaded: boolean;
@@ -738,9 +744,24 @@ export async function gatherDaemonStatus(
     }
   }
 
+  const stateDir = resolveStateDir(mergedDaemonEnv as NodeJS.ProcessEnv);
+  const [agentCount, skillCount, ruleCount, commandCount] = await Promise.all([
+    countDirItems(`${stateDir}/agents`),
+    countDirItems(`${stateDir}/skills`),
+    countDirItems(`${stateDir}/rules`),
+    countDirItems(`${stateDir}/commands`),
+  ]);
+  const extraResources = {
+    agents: agentCount,
+    skills: skillCount,
+    rules: ruleCount,
+    commands: commandCount,
+  };
+
   return {
     cli: resolveCliStatusSummary(),
     logFile: resolveConfiguredLogFilePath(cliCfg),
+    extraResources,
     service: {
       label: service.label,
       loaded,

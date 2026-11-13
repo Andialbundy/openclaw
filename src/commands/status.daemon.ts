@@ -30,8 +30,7 @@ async function countDirItems(dir: string): Promise<number> {
     // console.error("DEBUG: reading", dir);
     const items = await readdir(dir);
     return items.filter((i) => !i.startsWith(".")).length;
-  } catch (e) {
-    // console.error("DEBUG: failed reading", dir, e);
+  } catch {
     return 0;
   }
 }
@@ -43,7 +42,7 @@ async function buildDaemonStatusSummary(
   const fallbackLabel = serviceLabel === "gateway" ? "Daemon" : "Node";
   const summary = await readServiceStatusSummary(service, fallbackLabel);
   const command = await service.readCommand(process.env).catch(() => null);
-  const mergedEnv = { ...process.env, ...(command?.environment ?? {}) };
+  const mergedEnv = { ...process.env, ...command?.environment };
   const stateDir = resolveStateDir(mergedEnv as NodeJS.ProcessEnv);
   const extraResources = {
     agents: await countDirItems(`${stateDir}/agents`),
