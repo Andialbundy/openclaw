@@ -32,6 +32,27 @@ describe("check-database-first-legacy-stores", () => {
     }
   });
 
+  it("skips generated bundles too large for source analysis", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-db-first-guard-"));
+    try {
+      await fs.mkdir(path.join(root, "src"), { recursive: true });
+      await fs.writeFile(path.join(root, "src", "runtime.js"), "export {};\n");
+      await fs.writeFile(
+        path.join(root, "src", "viewer-runtime.js"),
+        `export const bundle = "${"x".repeat(1_000_001)}";\n`,
+      );
+
+      const files = await collectDatabaseFirstLegacyStoreSourceFiles([path.join(root, "src")]);
+      const relativeFiles = files.map((file) =>
+        path.relative(root, file).replaceAll(path.sep, "/"),
+      );
+
+      expect(relativeFiles).toEqual(["src/runtime.js"]);
+    } finally {
+      await fs.rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("ignores deeply nested type-only syntax", () => {
     const nestedType = Array.from({ length: 600 }).reduce((type) => `Readonly<${type}>`, "string");
     const violations = collectDatabaseFirstLegacyStoreViolations(

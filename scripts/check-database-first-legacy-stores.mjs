@@ -112,6 +112,10 @@ const allowedCurrentLegacyWriteViolations = [
 
 const sourceFileExtensions = new Set([".cjs", ".cts", ".js", ".mjs", ".mts", ".ts", ".tsx"]);
 
+// Generated/minified bundles (e.g. extensions/*/assets/viewer-runtime.js) are not
+// hand-written sources; parsing them makes the TypeScript AST blow up memory.
+const maxGuardSourceFileBytes = 1_000_000;
+
 const sourceTestSuffixes = [
   ".e2e-harness.js",
   ".e2e-harness.mjs",
@@ -223,6 +227,12 @@ function isTestLikeSourceFile(filePath) {
   return sourceTestSuffixes.some((suffix) => filePath.endsWith(suffix));
 }
 
+function isGuardSourceFile(filePath, size) {
+  return (
+    size <= maxGuardSourceFileBytes && isSourceFile(filePath) && !isTestLikeSourceFile(filePath)
+  );
+}
+
 async function collectSourceFiles(targetPath) {
   let stat;
   try {
@@ -235,7 +245,7 @@ async function collectSourceFiles(targetPath) {
   }
 
   if (stat.isFile()) {
-    return isSourceFile(targetPath) && !isTestLikeSourceFile(targetPath) ? [targetPath] : [];
+    return isGuardSourceFile(targetPath, stat.size) ? [targetPath] : [];
   }
 
   const entries = await fs.readdir(targetPath, { withFileTypes: true });
@@ -249,7 +259,11 @@ async function collectSourceFiles(targetPath) {
       files.push(...(await collectSourceFiles(entryPath)));
       continue;
     }
-    if (entry.isFile() && isSourceFile(entryPath) && !isTestLikeSourceFile(entryPath)) {
+    if (!entry.isFile()) {
+      continue;
+    }
+    const info = await fs.stat(entryPath).catch(() => null);
+    if (info && isGuardSourceFile(entryPath, info.size)) {
       files.push(entryPath);
     }
   }
