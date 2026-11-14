@@ -4,8 +4,14 @@ import { getDaemonStatusSummary } from "./status.daemon.js";
 
 const mocks = vi.hoisted(() => ({
   readServiceStatusSummary: vi.fn(),
-  resolveGatewayService: vi.fn(() => ({ kind: "gateway" })),
-  resolveNodeService: vi.fn(() => ({ kind: "node" })),
+  resolveGatewayService: vi.fn(() => ({
+    kind: "gateway",
+    readCommand: vi.fn(async () => null),
+  })),
+  resolveNodeService: vi.fn(() => ({
+    kind: "node",
+    readCommand: vi.fn(async () => null),
+  })),
 }));
 
 vi.mock("./status.service-summary.js", () => ({
