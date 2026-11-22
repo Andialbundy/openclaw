@@ -131,3 +131,33 @@ export function runSqliteImmediateTransactionSync<T>(db: DatabaseSync, operation
     }
   }
 }
+
+/** Run an async immediate transaction against a SQLite database. */
+export async function runSqliteImmediateTransactionAsync<T>(
+  db: DatabaseSync,
+  operation: () => Promise<T> | T,
+): Promise<T> {
+  // Wrap the operation in a BEGIN IMMEDIATE so that async session-entry callbacks
+  // derive their patch from the fresh row; other processes cannot interleave.
+  const result = await runSqliteImmediateTransactionAsyncInner(db, operation);
+  return result;
+}
+
+async function runSqliteImmediateTransactionAsyncInner<T>(
+  db: DatabaseSync,
+  operation: () => Promise<T> | T,
+): Promise<T> {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = await operation();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // Preserve the original error; rollback failure is secondary.
+    }
+    throw error;
+  }
+}

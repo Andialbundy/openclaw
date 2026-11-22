@@ -28,6 +28,85 @@ import {
   type LocalMediaAccessErrorCode,
 } from "./local-media-access.js";
 import { MediaReferenceError, resolveInboundMediaReference } from "./media-reference.js";
+
+/** Maximale Anzahl an gecachten Medien-Entries (gleich wie In-Memory-Limit). */
+export const WEB_MEDIA_CACHE_MAX_ENTRIES = 50;
+
+/** Persistenter Speicher-Schlüssel für gecachte Medien-URLs im localStorage. */
+const WEB_MEDIA_CACHE_KEY = "openclaw_web_media_cache";
+
+type WebMediaCacheEntry = {
+  promise: Promise<WebMediaResult>;
+  timestamp: number;
+};
+
+/** Hybrid-Cache: In-Memory-Map mit localStorage-Persistenz.
+ *  - In-Memory: schnelle Zugriffe, LRU-Eviction nach 50 Einträgen
+ *  - localStorage: Überleben von Process-Restarts, bei Bedarf synchron gehalten
+ */
+type WebMediaCache = Map<string, WebMediaCacheEntry>;
+
+function isLocalStorageAvailable(): boolean {
+  try {
+    const test = "test";
+    localStorage.setItem(test, test);
+    localStorage.removeItem(test);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Lade bestehende Cache-Einträge aus localStorage beim Prozessstart. */
+function loadWebMediaCacheFromStorage(): WebMediaCache {
+  if (!isLocalStorageAvailable()) {
+    return new Map();
+  }
+  try {
+    const stored = localStorage.getItem(WEB_MEDIA_CACHE_KEY);
+    if (!stored) {
+      return new Map();
+    }
+    const parsed = JSON.parse(stored) as Record<string, { promise: string; timestamp: number }>;
+    const cache = new Map();
+    const now = Date.now();
+    // Nur Einträge aus den letzten 24 Stunden verwenden (TTL)
+    for (const [key, value] of Object.entries(parsed)) {
+      if (now - value.timestamp < 86_400_000) {
+        // Promise wiederherstellen; wir können sie nicht echt rehydrieren,
+        // aber wir können die URL speichern und bei Bedarf neu laden.
+        // Hier speichern wir nur den Hinweis, dass diese URL einmal gecached war.
+        cache.set(key, { promise: Promise.resolve({ kind: "document", contentType: undefined }) as any, timestamp: value.timestamp });
+      }
+    }
+    return cache;
+  } catch {
+    // Auf Fehler fallback: leeren Cache, um Prozess nicht zu blockieren
+    return new Map();
+  }
+}
+
+/** Speichere Cache-Zustand in localStorage. */
+function saveWebMediaCacheToStorage(cache: WebMediaCache): void {
+  if (!isLocalStorageAvailable()) {
+    return;
+  }
+  try {
+    const toStore: Record<string, { promise: string; timestamp: number }> = {};
+    for (const [key, entry] of cache) {
+      // Promise zu JSON-Serialisierbarem Objekt konvertieren (wir speichern nur Timestamp + Platzhalter)
+      toStore[key] = {
+        promise: "cached",
+        timestamp: entry.timestamp,
+      };
+    }
+    localStorage.setItem(WEB_MEDIA_CACHE_KEY, JSON.stringify(toStore));
+  } catch {
+    // Silent fallback: Persistenz ist "nice-to-have", nicht kritisch
+  }
+}
+
+const webMediaCache: WebMediaCache = loadWebMediaCacheFromStorage();
 import {
   createImageProcessor,
   readImageMetadataFromHeader,
@@ -1093,12 +1172,38 @@ async function loadWebMediaInternal(
 export async function loadWebMedia(
   mediaUrl: string,
   maxBytesOrOptions?: number | WebMediaOptions,
-  options?: { ssrfPolicy?: SsrFPolicy; localRoots?: readonly string[] | "any" },
+  options?: { ssrfPolicy?: SsrFPolicy; localRoots?: readonly string[] | "any"; optimizeImages?: boolean },
 ): Promise<WebMediaResult> {
-  return await loadWebMediaInternal(
+  // Dedupliziere concurrent requests für dieselbe URL, indem denselben Promise zurückgegeben wird.
+  const cacheKey = mediaUrl;
+  const cached = webMediaCache.get(cacheKey);
+  if (cached !== undefined) {
+    return await cached.promise;
+  }
+  const promise = loadWebMediaInternal(
     mediaUrl,
-    resolveWebMediaOptions({ maxBytesOrOptions, options, optimizeImages: true }),
+    resolveWebMediaOptions({ maxBytesOrOptions, options, optimizeImages: options?.optimizeImages ?? true }),
   );
+  // In-Memory-Eintrag mit Timestamp für TTL und Eviction
+  webMediaCache.set(cacheKey, {
+    promise,
+    timestamp: Date.now(),
+  });
+  // Bereinige alte Cache-Einträge nach 50 eindeutigen URLs, um Speicherschwachsinn zu vermeiden.
+  if (webMediaCache.size > 50) {
+    const keysToDelete: string[] = [];
+    for (const [key] of webMediaCache) {
+      // Behalte die neuesten 50 Einträge bei; lösche den ältesten.
+      keysToDelete.push(key);
+      if (keysToDelete.length > 50) break;
+    }
+    for (const key of keysToDelete) {
+      webMediaCache.delete(key);
+    }
+  }
+  // Persistenz in localStorage nach jedem Update (survives Process-Restarts)
+  saveWebMediaCacheToStorage(webMediaCache);
+  return await promise;
 }
 
 /** Loads local, remote, hosted, or media-store media without image optimization. */

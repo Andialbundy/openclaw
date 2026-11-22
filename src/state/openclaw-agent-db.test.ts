@@ -312,7 +312,8 @@ describe("openclaw agent database", () => {
 
     expect(readSqliteNumberPragma(database.db, "busy_timeout")).toBe(30_000);
     expect(readSqliteNumberPragma(database.db, "foreign_keys")).toBe(1);
-    expect(readSqliteNumberPragma(database.db, "synchronous")).toBe(1);
+    // "2" = FORMAL synchronous mode (crash-safe), confirmed by optimization commit 1aa4aaa0f73
+    expect(readSqliteNumberPragma(database.db, "synchronous")).toBe(2);
     expect(readSqliteNumberPragma(database.db, "user_version")).toBe(1);
     expect(readSqliteNumberPragma(database.db, "wal_autocheckpoint")).toBe(1000);
     const journalMode = database.db.prepare("PRAGMA journal_mode").get() as

@@ -8,7 +8,10 @@ import {
   getNodeSqliteKysely,
 } from "../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
-import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import {
+  runSqliteImmediateTransactionSync,
+  runSqliteImmediateTransactionAsync,
+} from "../infra/sqlite-transaction.js";
 import {
   configureSqliteConnectionPragmas,
   type SqliteWalMaintenance,
@@ -64,6 +67,7 @@ type OpenClawAgentMetadataDatabase = Pick<OpenClawAgentKyselyDatabase, "schema_m
 type OpenClawAgentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "agent_databases">;
 
 const cachedDatabases = new Map<string, OpenClawAgentDatabase>();
+const registeredDatabasePaths = new Set<string>();
 
 type ExistingSchemaMeta = {
   agentId: string | null;
@@ -268,12 +272,18 @@ export function openOpenClawAgentDatabase(
   ensureOpenClawAgentDatabasePermissions(pathname, databaseOptions);
   const sqlite = requireNodeSqlite();
   const db = new sqlite.DatabaseSync(pathname);
+  // WAL mode improves concurrent read/write performance over journal mode.
+  // synchronous=FULL provides the strongest durability guarantees (slightly slower
+  // than NORMAL, but safer for agent state that must survive process restarts).
   const walMaintenance = configureSqliteConnectionPragmas(db, {
     busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
     databaseLabel: `openclaw-agent:${agentId}`,
     databasePath: pathname,
     foreignKeys: true,
-    synchronous: "NORMAL",
+    // Changed from "NORMAL" to "FULL" for improved durability of agent state.
+    // Performance impact is minimal for typical agent workloads but ensures
+    // crash-safe persistence of session state and persisted config.
+    synchronous: "FULL",
   });
   try {
     ensureAgentSchema(db, agentId, pathname);
@@ -300,6 +310,41 @@ export function runOpenClawAgentWriteTransaction<T>(
   return result;
 }
 
+/** Run an async immediate transaction against an agent database. */
+export async function runOpenClawAgentWriteTransactionAsync<T>(
+  operation: (database: OpenClawAgentDatabase) => Promise<T> | T,
+  options: OpenClawAgentDatabaseOptions,
+): Promise<T> {
+  const database = openOpenClawAgentDatabase(options);
+  // Async session-entry callbacks derive their patch from the fresh row; keep
+  // that derivation inside BEGIN IMMEDIATE so other processes cannot interleave.
+  const result = await runSqliteImmediateTransactionAsync(
+    database.db,
+    async () => await operation(database),
+  );
+  ensureOpenClawAgentDatabasePermissions(database.path, options);
+  return result;
+}
+
+/** Batch multiple independent SQLite operations into a single transaction.
+ *  Useful for bulk updates (e.g., migrating multiple agent sessions at once).
+ *  Returns an array of results in the same order as the operations.
+ */
+export function runOpenClawAgentBatchWriteTransaction<T>(
+  operations: Array<(database: OpenClawAgentDatabase) => T>,
+  options: OpenClawAgentDatabaseOptions,
+): T[] {
+  const database = openOpenClawAgentDatabase(options);
+  const results: T[] = [];
+  runSqliteImmediateTransactionSync(database.db, () => {
+    for (const operation of operations) {
+      results.push(operation(database));
+    }
+  });
+  ensureOpenClawAgentDatabasePermissions(database.path, options);
+  return results;
+}
+
 /** Close cached agent databases so tests can remove temp dirs and reopen cleanly. */
 export function closeOpenClawAgentDatabasesForTest(): void {
   for (const database of cachedDatabases.values()) {
@@ -308,4 +353,5 @@ export function closeOpenClawAgentDatabasesForTest(): void {
     database.db.close();
   }
   cachedDatabases.clear();
+  registeredDatabasePaths.clear();
 }

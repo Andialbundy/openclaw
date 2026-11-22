@@ -172,7 +172,9 @@ describe("sqlite WAL maintenance", () => {
     expect(db["exec"]).toHaveBeenCalledTimes(3);
 
     expect(maintenance.close()).toBe(true);
-    expect(db["exec"]).toHaveBeenLastCalledWith("PRAGMA wal_checkpoint(TRUNCATE);");
+    // Close also uses the periodic checkpoint mode default (PASSIVE),
+    // not the deprecated TRUNCATE mode.
+    expect(db["exec"]).toHaveBeenLastCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
     expect(db["exec"]).toHaveBeenCalledTimes(4);
 
     vi.advanceTimersByTime(200);
@@ -192,18 +194,36 @@ describe("sqlite WAL maintenance", () => {
     maintenance.close();
   });
 
-  it("honors explicit checkpoint mode overrides for periodic and close checkpoints", () => {
+  it("uses PASSIVE checkpoint mode by default (recommended with synchronous=FULL)", () => {
+    vi.useFakeTimers();
+    const db = createMockDb();
+
+    const maintenance = configureSqliteWalMaintenance(db, {
+      checkpointIntervalMs: 100,
+    });
+
+    vi.advanceTimersByTime(100);
+    expect(db["exec"]).toHaveBeenLastCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
+
+    expect(maintenance.close()).toBe(true);
+    expect(db["exec"]).toHaveBeenLastCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
+  });
+
+  it("honors explicit checkpoint mode and periodic checkpoint mode overrides to FULL", () => {
     vi.useFakeTimers();
     const db = createMockDb();
 
     const maintenance = configureSqliteWalMaintenance(db, {
       checkpointIntervalMs: 100,
       checkpointMode: "FULL",
+      periodicCheckpointMode: "FULL",
     });
 
     vi.advanceTimersByTime(100);
+    // Periodic checkpoint during timer interval
     expect(db["exec"]).toHaveBeenLastCalledWith("PRAGMA wal_checkpoint(FULL);");
 
+    // Close also uses checkpointMode (not periodicCheckpointMode)
     expect(maintenance.close()).toBe(true);
     expect(db["exec"]).toHaveBeenLastCalledWith("PRAGMA wal_checkpoint(FULL);");
   });

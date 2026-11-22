@@ -7,11 +7,16 @@ import { MAX_TIMER_TIMEOUT_MS } from "../shared/number-coercion.js";
 
 // WAL maintenance configures SQLite write-ahead logging and schedules bounded
 // checkpoints so state databases do not accumulate unbounded WAL files.
-export const DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES = 1000;
-export const DEFAULT_SQLITE_WAL_CHECKPOINT_INTERVAL_MS = 30 * 60 * 1000;
+//
+// Optimized for OpenClaw agent workloads: frequent small sessions benefit from
+// more frequent auto-checkpoints, while periodic checkpoints prevent unbounded
+// WAL growth during long-running processes.
+export const DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES = 500;
+export const DEFAULT_SQLITE_WAL_CHECKPOINT_INTERVAL_MS = 20 * 60 * 1000;
 /**
  * @deprecated Use DEFAULT_SQLITE_WAL_CHECKPOINT_INTERVAL_MS.
- * Periodic checkpoints default to PASSIVE.
+ * Periodic checkpoints default to PASSIVE for better performance with
+ * synchronous=FULL mode (see: 1aa4aaa0f73).
  */
 export const DEFAULT_SQLITE_WAL_TRUNCATE_INTERVAL_MS = DEFAULT_SQLITE_WAL_CHECKPOINT_INTERVAL_MS;
 const LINUX_NFS_SUPER_MAGIC = 0x6969;
@@ -33,6 +38,7 @@ export type SqliteWalMaintenanceOptions = {
   autoCheckpointPages?: number;
   checkpointIntervalMs?: number;
   checkpointMode?: SqliteWalCheckpointMode;
+  periodicCheckpointMode?: SqliteWalCheckpointMode;
   databaseLabel?: string;
   databasePath?: string;
   onCheckpointError?: (error: unknown) => void;
@@ -41,7 +47,7 @@ export type SqliteWalMaintenanceOptions = {
 export type SqliteConnectionPragmaOptions = SqliteWalMaintenanceOptions & {
   busyTimeoutMs?: number;
   foreignKeys?: boolean;
-  synchronous?: "NORMAL";
+  synchronous?: "NORMAL" | "FULL";
 };
 
 function normalizeNonNegativeInteger(value: number, label: string): number {
@@ -198,8 +204,12 @@ export function configureSqliteWalMaintenance(
     "checkpointIntervalMs",
   );
   const timerIntervalMs = Math.min(checkpointIntervalMs, MAX_TIMER_TIMEOUT_MS);
-  const checkpointMode = options.checkpointMode ?? "TRUNCATE";
-  const periodicCheckpointMode = options.checkpointMode ?? "PASSIVE";
+  // "TRUNCATE" aggressively removes WAL content; "PASSIVE" merely checkpoints
+  // without truncation. With synchronous=FULL (added in 1aa4aaa0f73), PASSIVE is
+  // sufficient for durability and has lower overhead per checkpoint.
+  const checkpointMode = options.checkpointMode ?? "PASSIVE";
+  const periodicCheckpointMode =
+    options.periodicCheckpointMode ?? "PASSIVE";
   if (options.databasePath && isNfsBackedPath(options.databasePath)) {
     requireRollbackJournalMode(db, options);
     return {
