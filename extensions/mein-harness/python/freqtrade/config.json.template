@@ -1,158 +1,60 @@
 {
-  "max_open_trades": 5,
-  "stake_currency": "USDT",
-  "stake_amount": "unlimited",
-  "tradable_balance_ratio": 0.99,
-  "fiat_display_currency": "USD",
   "dry_run": true,
   "dry_run_wallet": 10000,
-  "cancel_open_orders_on_exit": false,
-  "trading_mode": "futures",
-  "margin_mode": "cross",
-  "unfilledtimeout": {
-    "entry": 10,
-    "exit": 10,
-    "exit_timeout_count": 0,
-    "unit": "minutes"
-  },
-  "entry_pricing": {
-    "price_side": "same",
-    "use_order_book": true,
-    "order_book_top": 1,
-    "price_last_balance": 0.0,
-    "check_depth_of_market": {
-      "enabled": false,
-      "bids_to_ask_delta": 1
-    }
-  },
-  "exit_pricing": {
-    "price_side": "same",
-    "use_order_book": true,
-    "order_book_top": 1
-  },
+  "stake_currency": "USDT",
+  "stake_amount": "unlimited",
+  "max_open_trades": 15,
+  "timeframe": "15m",
+  "timeframes": ["15m", "1h", "4h"],
+  "pair_whitelist": [
+    "BTC/USDT:USDT",
+    "ETH/USDT:USDT",
+    "SOL/USDT:USDT",
+    "BNB/USDT:USDT"
+  ],
+  "pair_blacklist": [],
   "exchange": {
     "name": "binance",
-    "key": "${BINANCE_API_KEY}",
-    "secret": "${BINANCE_API_SECRET}",
-    "password": "",
-    "uid": "",
-    "sandbox": false,
+    "key": "",
+    "secret": "",
+    "ccxt_config": {
+      "enableRateLimit": true
+    },
+    "ccxt_async_config": {
+      "enableRateLimit": true,
+      "verbose": false
+    },
     "pair_whitelist": [
       "BTC/USDT:USDT",
       "ETH/USDT:USDT",
       "SOL/USDT:USDT",
       "BNB/USDT:USDT"
     ],
-    "ccxt_config": {
-      "enableRateLimit": true,
-      "options": {
-        "defaultType": "future",
-        "adjustForTimeDifference": true
-      }
-    },
-    "ccxt_async_config": {
-      "enableRateLimit": true,
-      "options": {
-        "defaultType": "future"
-      }
-    },
-    "markets_refresh_interval": 1800
+    "pair_blacklist": [],
+    "sandbox": false
   },
-  "pairlists": [
-    {
-      "method": "StaticPairList"
-    }
-  ],
   "telegram": {
-    "enabled": true,
-    "token": "${TELEGRAM_BOT_TOKEN}",
-    "chat_id": "${TELEGRAM_CHAT_ID}",
-    "notification_settings": {
-      "status": "on",
-      "warning": "on",
-      "startup": "on",
-      "trade": "on",
-      "trade_entry": "on",
-      "trade_exit": "on",
-      "trade_cancel": "on",
-      "trade_failed": "on",
-      "trade_update": "off",
-      "trade_entry_update": "off",
-      "trade_exit_update": "off",
-      "trade_entry_cancel": "on",
-      "trade_exit_cancel": "on",
-      "strategy_msg": "on"
-    },
-    "reload": true,
-    "balance_dust_level": 0.01
+    "enabled": false,
+    "token": "",
+    "chat_id": ""
   },
   "api_server": {
-    "enabled": true,
     "listen_ip_address": "127.0.0.1",
     "listen_port": 8081,
-    "verbosity": "info",
-    "enable_openapi": false,
-    "jwt_secret_key": "${FREQTRADE_JWT_SECRET}",
-    "ws_token": "${FREQTRADE_WS_TOKEN}",
-    "CORS_origins": [],
+    "verbosity": "error",
+    "enabled": true,
     "username": "freqtrade",
-    "password": "${FREQTRADE_API_PASSWORD}"
-  },
-  "bot_name": "freqtrade-openclaw",
-  "initial_state": "running",
-  "force_entry_enable": false,
-  "internals": {
-    "process_throttle_secs": 5
+    "password": ""
   },
   "strategy": "FreqAIHybridStrategy",
-  "strategy_path": "strategies/",
-  "freqai": {
-    "enabled": true,
-    "feature_parameters": {
-      "include_timeframes": ["5m", "15m", "1h", "4h"],
-      "include_corr_pairlist": [
-        "BTC/USDT:USDT",
-        "ETH/USDT:USDT"
-      ],
-      "label_period_candles": 24,
-      "include_shifted_candles": 2,
-      "DI_threshold": 0.015,
-      "principal_component_analysis": true,
-      "use_SVM_to_remove_outliers": true,
-      "n_jobs": -1
-    },
-    "data_split_parameters": {
-      "test_size": 0.3,
-      "shuffle": false
-    },
-    "model_training_parameters": {
-      "n_estimators": 800,
-      "max_depth": 8,
-      "learning_rate": 0.03,
-      "subsample": 0.8,
-      "colsample_bytree": 0.8,
-      "min_child_weight": 1,
-      "random_state": 42,
-      "n_jobs": -1,
-      "early_stopping_rounds": 50
-    },
-    "identifier": "freqai_lightgbm",
-    "model_type": "regression",
-    "label_period_candles": 24,
-    "feature_parameters": {
-      "include_timeframes": ["5m", "15m", "1h", "4h"],
-      "include_corr_pairlist": ["BTC/USDT:USDT", "ETH/USDT:USDT"],
-      "label_period_candles": 24,
-      "include_shifted_candles": 2,
-      "DI_threshold": 0.015,
-      "principal_component_analysis": true,
-      "use_SVM_to_remove_outliers": true
-    },
-    "fit_live_predictions_candles": 100,
-    "train_period_days": 60,
-    "backtest_period_days": 7,
-    "retrain_interval_days": 1,
-    "min_train_data": 1000,
-    "continue_training": true
-  }
+  "strategy_path": "user_data/strategies",
+  "db_url": "sqlite:///tradesv3.sqlite",
+  "db_driver": "sqlite",
+  "initial_balance": 10000,
+  "ft_strategy_paths": [
+    "user_data/strategies"
+  ],
+  "userdata_dir": "user_data",
+  "logfile": null,
+  "verbose": false
 }
