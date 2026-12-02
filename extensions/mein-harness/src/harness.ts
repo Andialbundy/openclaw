@@ -2,6 +2,10 @@ import type {
   AgentHarness,
   AgentHarnessAttemptParams,
   AgentHarnessAttemptResult,
+  AgentHarnessCompactParams,
+  AgentHarnessResetParams,
+  AgentHarnessSideQuestionParams,
+  AgentHarnessSideQuestionResult,
   AgentHarnessSupportContext,
   ContextEngineHostCapability,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -51,18 +55,23 @@ export function createMeinHarness(options?: {
       const { runMeinAttempt } = await import("./run-attempt.js");
       return runMeinAttempt(params);
     },
-    runSideQuestion: async (params) => {
+    runSideQuestion: async (params: AgentHarnessSideQuestionParams): Promise<AgentHarnessSideQuestionResult> => {
       const { runMeinSideQuestion } = await import("./side-question.js");
-      return runMeinSideQuestion(params);
+      const result = await runMeinSideQuestion(params);
+      if (typeof result === "string") {
+        return { text: result };
+      }
+      return result;
     },
-    compact: async (params) => {
+    compact: async (params: AgentHarnessCompactParams) => {
       const { maybeCompactMeinSession } = await import("./compact.js");
-      return maybeCompactMeinSession(params);
+      const result = await maybeCompactMeinSession(params);
+      return result ?? { ok: true, compacted: false, reason: "No compaction performed" };
     },
-    reset: async (params) => {
+    reset: async (params: AgentHarnessResetParams) => {
       if (params.sessionFile) {
         const { clearMeinBinding } = await import("./session-binding.js");
-        await clearMeinBinding(params.sessionFile);
+        await clearMeinBinding(params);
       }
     },
     dispose: async () => {
