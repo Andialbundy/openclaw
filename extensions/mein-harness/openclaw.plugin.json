@@ -1,0 +1,12 @@
+{
+  "pluginId": "mein-harness",
+  "name": "Mein Custom Agent Harness",
+  "version": "0.0.1",
+  "description": "Custom agent harness template",
+  "entry": "dist/index.js",
+  "api": "dist/api.js",
+  "runtimeApi": "dist/runtime-api.js",
+  "capabilities": {
+    "agentHarnesses": ["mein-harness"]
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "@openclaw/mein-harness",
+  "version": "0.0.1",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./api": "./dist/api.js",
+    "./runtime-api": "./dist/runtime-api.js"
+  },
+  "scripts": {
+    "build": "tsgo",
+    "test": "vitest run"
+  },
+  "openclaw": {
+    "pluginId": "mein-harness",
+    "pluginVersion": "0.0.1",
+    "entry": "./dist/index.js",
+    "api": "./dist/api.js",
+    "runtimeApi": "./dist/runtime-api.js"
+  },
+  "dependencies": {
+    "@openclaw/plugin-sdk": "workspace:*",
+    "axios": "^1.7",
+    "ccxt": "^4.3",
+    "ws": "^8.18",
+    "zod": "^3.23"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5",
+    "typescript": "^5.6",
+    "vitest": "^2.1"
+  }
+}
