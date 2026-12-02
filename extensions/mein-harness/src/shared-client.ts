@@ -54,7 +54,7 @@ export interface Balance {
 export interface MarketData {
   pair: string;
   timeframe: string;
-  ohlcv: Array<[number, number, number, number, number]>; // [timestamp, open, high, low, close, volume]
+  ohlcv: Array<[number, string, string, string, string]>; // [timestamp, open, high, low, close]
 }
 
 let sharedClient: SharedMeinClient | null = null;

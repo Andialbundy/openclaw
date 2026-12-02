@@ -1,10 +1,5 @@
-import type {
-  AgentHarnessAttemptParams,
-  AgentHarnessAttemptResult,
-  AgentMessage,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
-import { getSharedMeinClient, SharedMeinClient } from "./shared-client.js";
-import type { Trade } from "./shared-client.js";
+import type { AgentHarnessAttemptParams, AgentHarnessAttemptResult } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { getSharedMeinClient } from "./shared-client.js";
 
 export async function runMeinAttempt(
   params: AgentHarnessAttemptParams
@@ -67,14 +62,13 @@ export async function runMeinAttempt(
       attemptResults.push(`📊 Performance: Win Rate: ${(perf.winrate || 0).toFixed(1)}% | Profit Factor: ${(perf.profit_factor || 0).toFixed(2)}`);
     }
 
-    // 7. Market scan for opportunities (if no open trades or room for more)
+    // 7. Market scan for opportunities
     const maxOpenTrades = 8;
     if (openTrades.length < maxOpenTrades) {
       const pairs = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "BNB/USDT:USDT", "XRP/USDT:USDT", "ADA/USDT:USDT", "DOGE/USDT:USDT", "AVAX/USDT:USDT", "DOT/USDT:USDT"];
       
       attemptResults.push("\n🔍 Market Scan (15m):");
       for (const pair of pairs.slice(0, 3)) {
-        // Check if already have position
         const hasPosition = openTrades.some((t) => t.pair === pair);
         if (hasPosition) continue;
         
@@ -82,7 +76,9 @@ export async function runMeinAttempt(
           const marketData = await client.getMarketData(pair, "15m", 50);
           if (marketData.ohlcv.length > 0) {
             const lastCandle = marketData.ohlcv[marketData.ohlcv.length - 1];
-            const [, open, high, low, close] = lastCandle;
+            const [, openStr, highStr, lowStr, closeStr] = lastCandle;
+            const open = parseFloat(openStr);
+            const close = parseFloat(closeStr);
             const changeNum = ((close - open) / open * 100);
             const change = changeNum.toFixed(2);
             attemptResults.push(`  - ${pair}: ${close} (${changeNum > 0 ? "+" : ""}${change}%)`);
@@ -104,120 +100,101 @@ export async function runMeinAttempt(
     await client.logToObsidian(summary);
     attemptResults.push("📝 Logged to Obsidian");
 
-    const output = attemptResults.join("\n");
+    // Return proper result structure - matching EmbeddedRunAttemptResult exactly
     return {
       aborted: false,
       externalAbort: false,
       timedOut: false,
       idleTimedOut: false,
       timedOutDuringCompaction: false,
-      timedOutDuringToolExecution: false,
       promptError: null,
       promptErrorSource: null,
-      preflightRecovery: undefined,
       sessionIdUsed: params.sessionId,
       sessionFileUsed: params.sessionFile,
-      diagnosticTrace: undefined,
+      messagesSnapshot: [],
+      agentHarnessResultClassification: "empty" as const,
       agentHarnessId: "mein-harness",
-      agentHarnessResultClassification: undefined,
-      promptTimeoutOutcome: undefined,
-      codexAppServerFailure: undefined,
-      bootstrapPromptWarningSignaturesSeen: [],
-      bootstrapPromptWarningSignature: undefined,
-      systemPromptReport: undefined,
-      finalPromptText: undefined,
-      messagesSnapshot: [] as AgentMessage[],
-      beforeAgentFinalizeRevisionReason: undefined,
-      assistantTexts: [output],
+      assistantTexts: [],
       lastAssistantTextMessageIndex: undefined,
       toolMetas: [],
-      acceptedSessionSpawns: [],
+      acceptedSessionSpawns: undefined,
       lastAssistant: undefined,
       currentAttemptAssistant: undefined,
       lastToolError: undefined,
       didSendViaMessagingTool: false,
-      didDeliverSourceReplyViaMessageTool: false,
-      didSendDeterministicApprovalPrompt: false,
+      didDeliverSourceReplyViaMessageTool: undefined,
+      didSendDeterministicApprovalPrompt: undefined,
       messagingToolSentTexts: [],
       messagingToolSentMediaUrls: [],
       messagingToolSentTargets: [],
-      messagingToolSourceReplyPayloads: [],
+      messagingToolSourceReplyPayloads: undefined,
       heartbeatToolResponse: undefined,
-      toolMediaUrls: [],
-      toolAudioAsVoice: false,
-      toolTrustedLocalMedia: false,
-      hasToolMediaBlockReply: false,
-      successfulCronAdds: 0,
+      toolMediaUrls: undefined,
+      toolAudioAsVoice: undefined,
+      toolTrustedLocalMedia: undefined,
+      hasToolMediaBlockReply: undefined,
+      successfulCronAdds: undefined,
       cloudCodeAssistFormatError: false,
       attemptUsage: undefined,
       promptCache: undefined,
       contextBudgetStatus: undefined,
-      compactionCount: 0,
+      compactionCount: undefined,
       compactionTokensAfter: undefined,
       clientToolCalls: undefined,
-      yieldDetected: false,
-      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-      setTerminalLifecycleMeta: () => {},
+      bootstrapPromptWarningSignaturesSeen: [],
+      bootstrapPromptWarningSignature: "",
+      systemPromptReport: undefined,
+      finalPromptText: "",
+      beforeAgentFinalizeRevisionReason: undefined,
     };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
     errors.push(errMsg);
-    const output = `Errors:\n${errors.join("\n")}`;
     return {
       aborted: false,
       externalAbort: false,
       timedOut: false,
       idleTimedOut: false,
       timedOutDuringCompaction: false,
-      timedOutDuringToolExecution: false,
       promptError: errMsg,
-      promptErrorSource: "prompt",
-      preflightRecovery: undefined,
+      promptErrorSource: "prompt" as const,
       sessionIdUsed: params.sessionId,
       sessionFileUsed: params.sessionFile,
-      diagnosticTrace: undefined,
+      messagesSnapshot: [],
+      agentHarnessResultClassification: "empty" as const,
       agentHarnessId: "mein-harness",
-      agentHarnessResultClassification: undefined,
-      promptTimeoutOutcome: undefined,
-      codexAppServerFailure: undefined,
-      bootstrapPromptWarningSignaturesSeen: [],
-      bootstrapPromptWarningSignature: undefined,
-      systemPromptReport: undefined,
-      finalPromptText: undefined,
-      messagesSnapshot: [] as AgentMessage[],
-      beforeAgentFinalizeRevisionReason: undefined,
-      assistantTexts: [output],
+      assistantTexts: [],
       lastAssistantTextMessageIndex: undefined,
       toolMetas: [],
-      acceptedSessionSpawns: [],
+      acceptedSessionSpawns: undefined,
       lastAssistant: undefined,
       currentAttemptAssistant: undefined,
       lastToolError: undefined,
       didSendViaMessagingTool: false,
-      didDeliverSourceReplyViaMessageTool: false,
-      didSendDeterministicApprovalPrompt: false,
+      didDeliverSourceReplyViaMessageTool: undefined,
+      didSendDeterministicApprovalPrompt: undefined,
       messagingToolSentTexts: [],
       messagingToolSentMediaUrls: [],
       messagingToolSentTargets: [],
-      messagingToolSourceReplyPayloads: [],
+      messagingToolSourceReplyPayloads: undefined,
       heartbeatToolResponse: undefined,
-      toolMediaUrls: [],
-      toolAudioAsVoice: false,
-      toolTrustedLocalMedia: false,
-      hasToolMediaBlockReply: false,
-      successfulCronAdds: 0,
+      toolMediaUrls: undefined,
+      toolAudioAsVoice: undefined,
+      toolTrustedLocalMedia: undefined,
+      hasToolMediaBlockReply: undefined,
+      successfulCronAdds: undefined,
       cloudCodeAssistFormatError: false,
       attemptUsage: undefined,
       promptCache: undefined,
       contextBudgetStatus: undefined,
-      compactionCount: 0,
+      compactionCount: undefined,
       compactionTokensAfter: undefined,
       clientToolCalls: undefined,
-      yieldDetected: false,
-      replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
-      itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
-      setTerminalLifecycleMeta: () => {},
+      bootstrapPromptWarningSignaturesSeen: [],
+      bootstrapPromptWarningSignature: "",
+      systemPromptReport: undefined,
+      finalPromptText: "",
+      beforeAgentFinalizeRevisionReason: undefined,
     };
   }
 }
