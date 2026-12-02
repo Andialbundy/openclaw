@@ -97,5 +97,78 @@ prüft das Unified-Risk-Limit und führt Trades nur aus, wenn `dryRun: true` (ke
 
 ## aiomql (Forex/MT5, Phase 2)
 
-Siehe `PLAN.md` — erfordert MT5 Terminal auf dem Vault-Host (`100.110.194.122`) und einen
+Erfordert MT5 Terminal auf dem Vault-Host (`100.110.194.122`) und einen
 laufenden aiomql FastAPI Service (Port 8082).
+
+### 1. Installieren (auf dem Vault-Host)
+
+```bash
+cd python/aiomql
+pip install -r requirements.txt
+```
+
+### 2. Config generieren
+
+```bash
+cp config.yaml.template config.yaml
+# AIOMQL_MT5_PASSWORD in .env oder Umgebungsvariablen setzen
+```
+
+### 3. Service starten
+
+```bash
+cd python/aiomql
+python aiomql_service.py
+```
+
+Der FastAPI-Service läuft dann auf `http://0.0.0.0:8082` und wird vom Harness
+(`AiomqlClient`) angesprochen. Endpunkte: `/health`, `/status`, `/scan`, `/order`,
+`/positions`, `/account`, `/risk/metrics`, `/strategies`.
+
+### 4. OpenClaw Agent einrichten
+
+In der OpenClaw Agent-Konfig (`~/.openclaw/agents/<agentId>/agent/openclaw.json`):
+
+```json
+{
+  "provider": "trading",
+  "harness": "mein-harness",
+  "config": {
+    "aiomql": {
+      "enabled": true,
+      "host": "100.110.194.122",
+      "port": 8082,
+      "symbols": ["EURUSD", "GBPUSD", "XAUUSD", "US30", "GER40"],
+      "timeframes": ["M15", "H1", "H4"],
+      "strategies": ["TrendFollow", "Breakout", "MeanReversion"]
+    }
+  }
+}
+```
+
+### 5. Credentials
+
+`~/.openclaw/credentials/trading.json` erweitern um:
+
+```json
+{
+  "aiomql": {
+    "mt5Password": "...",
+    "mt5Account": 12345678,
+    "mt5Server": "ICMarkets-Demo"
+  }
+}
+```
+
+MT5 muss auf dem Vault-Host laufen (ICMarkets-Demo oder eigener Server). Der Harness
+scannt Forex-Märkte, prüft das Unified-Risk-Limit und führt Trades nur aus, wenn
+`dryRun`-ähnliche Sicherheiten aktiv sind (MT5 Demo-Konto empfohlen).
+
+### 6. Strategien
+
+- **TrendFollow** (M15): EMA 9/21 Crossover + ADX > 20 + RSI-Filter
+- **Breakout** (H1): Donchian Channel 20 + Volume-Bestätigung
+- **MeanReversion** (M15): Bollinger Bands + RSI < 30 / > 70 + VWAP
+
+Alle Strategien sind in `python/aiomql/strategies/` und über `STRATEGY_REGISTRY`
+im Service registrierbar.

@@ -94,8 +94,9 @@ export async function runMeinSideQuestion(
             const [, openStr, highStr, lowStr, closeStr] = last;
             const open = parseFloat(openStr);
             const close = parseFloat(closeStr);
-            const change = ((close - open) / open * 100).toFixed(2);
-            results.push(`${pair}: ${close} (${change > 0 ? "+" : ""}${change}%)`);
+            const changeNum = ((close - open) / open * 100);
+            const change = changeNum.toFixed(2);
+            results.push(`${pair}: ${close} (${changeNum > 0 ? "+" : ""}${change}%)`);
           }
         } catch { /* ignore */ }
       }

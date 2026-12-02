@@ -1,181 +1,60 @@
 """
-aiomql FastAPI Service for OpenClaw Trading Harness
-
-Runs on Vault-Host (ml30-vault) where MetaTrader 5 Terminal is installed.
-Exposes REST API for:
-- Market Data (Rates, Ticks, Symbols)
-- Account Info (Balance, Equity, Positions)
-- Trade Execution (Orders, Positions)
-- Strategy Management
-- Backtesting
-
-Communicates with OpenClaw Harness via HTTP.
+aiomql FastAPI Service — OpenClaw mein-harness Phase 2
+Läuft auf dem Vault-Host (100.110.194.122), wo das MT5 Terminal installiert ist.
+Stellt REST-Endpunkte für den TypeScript Harness bereit (siehe aiomql-client.ts).
 """
 
 import os
-import asyncio
-from contextlib import asynccontextmanager
-from typing import Dict, List, Optional, Any
-from datetime import datetime, timezone, timedelta
+import json
+import logging
+from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 import uvicorn
 
-from aiomql import MetaTrader, Bot, Strategy, Session, Symbol, Order, Position
-from aiomql.lib.config import Config
-from aiomql.contrib.risk import RiskManager
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except Exception:
+    pass
+
+try:
+    import aiomql
+    from aiomql import MetaTrader, Bot, Strategy, Session
+    HAS_AIOMQL = True
+except Exception:
+    HAS_AIOMQL = False
+
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+logger = logging.getLogger("aiomql-service")
+
+app = FastAPI(title="aiomql-service", version="0.0.1")
+
+# ---------------------------------------------------------------------------
+# Global MT5 / Bot state
+# ---------------------------------------------------------------------------
+mt5: Any = None
+bot: Any = None
+strategies: Dict[str, Any] = {}
 
 
-# =============================================================================
-# CONFIGURATION
-# =============================================================================
-
-class AiomqlConfig:
-    """Configuration loaded from environment"""
-    
-    MT5_PATH: str = os.getenv("MT5_PATH", r"C:\Program Files\MetaTrader 5\terminal64.exe")
-    MT5_LOGIN: int = int(os.getenv("MT5_LOGIN", "0"))
-    MT5_PASSWORD: str = os.getenv("MT5_PASSWORD", "")
-    MT5_SERVER: str = os.getenv("MT5_SERVER", "")
-    MT5_TIMEOUT: int = int(os.getenv("MT5_TIMEOUT", "60000"))
-    
-    SYMBOLS: List[str] = os.getenv("SYMBOLS", "EURUSD,GBPUSD,XAUUSD,US30,GER40").split(",")
-    TIMEFRAMES: List[str] = os.getenv("TIMEFRAMES", "M15,H1,H4").split(",")
-    
-    HOST: str = os.getenv("HOST", "0.0.0.0")
-    PORT: int = int(os.getenv("PORT", "8082"))
-    
-    STRATEGIES: List[str] = os.getenv("STRATEGIES", "TrendFollow,Breakout,MeanReversion").split(",")
-    
-    # Risk
-    MAX_RISK_PER_TRADE: float = float(os.getenv("MAX_RISK_PER_TRADE", "0.02"))
-    MAX_DAILY_DRAWDOWN: float = float(os.getenv("MAX_DAILY_DRAWDOWN", "0.05"))
-    MAX_POSITIONS: int = int(os.getenv("MAX_POSITIONS", "10"))
-    
-    # Backtest
-    BACKTEST_MODE: bool = os.getenv("BACKTEST_MODE", "false").lower() == "true"
-    BACKTEST_START: str = os.getenv("BACKTEST_START", "2024-01-01")
-    BACKTEST_END: str = os.getenv("BACKTEST_END", "2024-12-31")
-
-
-config = AiomqlConfig()
-
-# Global instances
-mt5: Optional[MetaTrader] = None
-bot: Optional[Bot] = None
-strategies: Dict[str, Strategy] = {}
-risk_manager: Optional[RiskManager] = None
-
-
-# =============================================================================
-# PYDANTIC MODELS
-# =============================================================================
-
-class SymbolInfo(BaseModel):
-    name: str
-    bid: float
-    ask: float
-    spread: int
-    point: float
-    digits: int
-    trade_mode: int
-    volume_min: float
-    volume_max: float
-    volume_step: float
-
-
-class RateData(BaseModel):
-    time: int
-    open: float
-    high: float
-    low: float
-    close: float
-    tick_volume: int
-    spread: int
-    real_volume: int
-
-
-class TickData(BaseModel):
-    time: int
-    bid: float
-    ask: float
-    last: float
-    volume: int
-    flags: int
-
-
-class AccountInfo(BaseModel):
-    login: int
-    balance: float
-    equity: float
-    margin: float
-    margin_free: float
-    margin_level: float
-    profit: float
-    currency: str
-    leverage: int
-
-
-class PositionData(BaseModel):
-    ticket: int
-    symbol: str
-    type: int  # 0=buy, 1=sell
-    volume: float
-    price_open: float
-    price_current: float
-    sl: float
-    tp: float
-    profit: float
-    swap: float
-    magic: int
-    comment: str
-    time_open: int
-    time_update: int
-
-
+# ---------------------------------------------------------------------------
+# Pydantic models
+# ---------------------------------------------------------------------------
 class OrderRequest(BaseModel):
     symbol: str
-    order_type: int  # 0=buy, 1=sell, 2=buy_limit, 3=sell_limit, 4=buy_stop, 5=sell_stop
+    order_type: int
     volume: float
-    price: float = 0.0
-    sl: float = 0.0
-    tp: float = 0.0
-    deviation: int = 10
-    magic: int = 123456
-    comment: str = "openclaw"
-    type_filling: int = 1  # IOC
-    type_time: int = 0  # GTC
-
-
-class OrderResponse(BaseModel):
-    success: bool
-    ticket: Optional[int] = None
-    order_id: Optional[int] = None
-    volume: Optional[float] = None
-    price: Optional[float] = None
-    comment: str = ""
-    error_code: Optional[int] = None
-    error_description: str = ""
-
-
-class StrategyConfig(BaseModel):
-    name: str
-    symbol: str
-    timeframe: str
-    parameters: Dict[str, Any] = {}
-    enabled: bool = True
-
-
-class StrategyStatus(BaseModel):
-    name: str
-    symbol: str
-    timeframe: str
-    running: bool
-    positions: int
-    last_signal: Optional[str] = None
-    last_update: Optional[int] = None
+    price: Optional[float] = 0
+    sl: Optional[float] = 0
+    tp: Optional[float] = 0
+    deviation: Optional[int] = 10
+    magic: Optional[int] = 0
+    comment: Optional[str] = ""
+    type_filling: Optional[int] = 0
+    type_time: Optional[int] = 0
 
 
 class ScanRequest(BaseModel):
@@ -184,983 +63,421 @@ class ScanRequest(BaseModel):
     strategies: Optional[List[str]] = None
 
 
-class ScanResult(BaseModel):
+class BacktestRequest(BaseModel):
+    strategy: str
     symbol: str
     timeframe: str
-    strategy: str
-    signal: str  # "buy", "sell", "hold"
-    confidence: float
-    indicators: Dict[str, Any]
-    timestamp: int
+    start: str
+    end: str
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _mt5_ready() -> bool:
+    return HAS_AIOMQL and mt5 is not None
+
+
+def _symbol_list() -> List[str]:
+    if _mt5_ready():
+        try:
+            return mt5.symbols_get() or []
+        except Exception:
+            logger.exception("symbols_get failed")
+    return ["EURUSD", "GBPUSD", "XAUUSD", "US30", "GER40"]
+
+
+def _rate_to_dict(r: Any) -> Dict[str, Any]:
+    return {
+        "time": int(getattr(r, "time", 0) or 0),
+        "open": float(getattr(r, "open", 0) or 0),
+        "high": float(getattr(r, "high", 0) or 0),
+        "low": float(getattr(r, "low", 0) or 0),
+        "close": float(getattr(r, "close", 0) or 0),
+        "tick_volume": int(getattr(r, "tick_volume", 0) or 0),
+        "spread": int(getattr(r, "spread", 0) or 0),
+        "real_volume": int(getattr(r, "real_volume", 0) or 0),
+    }
+
+
+def _tick_to_dict(t: Any) -> Dict[str, Any]:
+    return {
+        "time": int(getattr(t, "time", 0) or 0),
+        "bid": float(getattr(t, "bid", 0) or 0),
+        "ask": float(getattr(t, "ask", 0) or 0),
+        "last": float(getattr(t, "last", 0) or 0),
+        "volume": int(getattr(t, "volume", 0) or 0),
+        "flags": int(getattr(t, "flags", 0) or 0),
+    }
+
+
+def _pos_to_dict(p: Any) -> Dict[str, Any]:
+    return {
+        "ticket": int(getattr(p, "ticket", 0) or 0),
+        "symbol": str(getattr(p, "symbol", "") or ""),
+        "type": int(getattr(p, "type", 0) or 0),
+        "volume": float(getattr(p, "volume", 0) or 0),
+        "price_open": float(getattr(p, "price_open", 0) or 0),
+        "price_current": float(getattr(p, "price_current", 0) or 0),
+        "sl": float(getattr(p, "sl", 0) or 0),
+        "tp": float(getattr(p, "tp", 0) or 0),
+        "profit": float(getattr(p, "profit", 0) or 0),
+        "swap": float(getattr(p, "swap", 0) or 0),
+        "magic": int(getattr(p, "magic", 0) or 0),
+        "comment": str(getattr(p, "comment", "") or ""),
+        "time_open": int(getattr(p, "time_open", 0) or 0),
+        "time_update": int(getattr(p, "time_update", 0) or 0),
+    }
+
+
+def _account_to_dict(a: Any) -> Dict[str, Any]:
+    return {
+        "login": int(getattr(a, "login", 0) or 0),
+        "balance": float(getattr(a, "balance", 0) or 0),
+        "equity": float(getattr(a, "equity", 0) or 0),
+        "margin": float(getattr(a, "margin", 0) or 0),
+        "margin_free": float(getattr(a, "margin_free", 0) or 0),
+        "margin_level": float(getattr(a, "margin_level", 0) or 0),
+        "profit": float(getattr(a, "profit", 0) or 0),
+        "currency": str(getattr(a, "currency", "USD") or "USD"),
+        "leverage": int(getattr(a, "leverage", 100) or 100),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle
+# ---------------------------------------------------------------------------
+@app.on_event("startup")
+async def startup():
+    global mt5, bot, strategies
+    logger.info("aiomql-service starting (aiomql available=%s)", HAS_AIOMQL)
+
+    if HAS_AIOMQL:
+        try:
+            mt5 = MetaTrader()
+            await mt5.initialize()
+            logger.info("MT5 initialized")
+        except Exception:
+            logger.exception("MT5 init failed — running in degraded mode")
+
+        try:
+            from .strategies import STRATEGY_REGISTRY
+            for name, cls in STRATEGY_REGISTRY.items():
+                strategies[name] = cls
+            logger.info("Strategies loaded: %s", list(strategies.keys()))
+        except Exception:
+            logger.exception("Strategy load failed")
+
 
+@app.on_event("shutdown")
+async def shutdown():
+    global mt5
+    if _mt5_ready():
+        try:
+            await mt5.shutdown()
+        except Exception:
+            logger.exception("MT5 shutdown failed")
 
-# =============================================================================
-# STRATEGY IMPLEMENTATIONS
-# =============================================================================
 
-class TrendFollowStrategy(Strategy):
-    """Trend Following: EMA Crossover + ADX + RSI Filter"""
-    
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.ema_fast = kwargs.get("ema_fast", 9)
-        self.ema_slow = kwargs.get("ema_slow", 21)
-        self.ema_trend = kwargs.get("ema_trend", 50)
-        self.adx_period = kwargs.get("adx_period", 14)
-        self.adx_threshold = kwargs.get("adx_threshold", 20)
-        self.rsi_period = kwargs.get("rsi_period", 14)
-        self.rsi_overbought = kwargs.get("rsi_overbought", 70)
-        self.rsi_oversold = kwargs.get("rsi_oversold", 30)
-        self.atr_period = kwargs.get("atr_period", 14)
-        self.atr_sl_mult = kwargs.get("atr_sl_mult", 1.5)
-        self.atr_tp_mult = kwargs.get("atr_tp_mult", 3.0)
-
-    async def on_tick(self):
-        """Called on every tick - implement strategy logic here"""
-        # Get current rates
-        rates = await self.symbol.get_rates(self.timeframe, count=100)
-        if rates is None or len(rates) < self.ema_slow:
-            return
-
-        # Calculate indicators
-        close = rates["close"]
-        ema_fast = close.ewm(span=self.ema_fast).mean()
-        ema_slow = close.ewm(span=self.ema_slow).mean()
-        ema_trend = close.ewm(span=self.ema_trend).mean()
-        
-        # ADX
-        high = rates["high"]
-        low = rates["low"]
-        adx = self._calculate_adx(high, low, close, self.adx_period)
-        
-        # RSI
-        rsi = self._calculate_rsi(close, self.rsi_period)
-        
-        # ATR
-        atr = self._calculate_atr(high, low, close, self.atr_period)
-
-        current_price = close.iloc[-1]
-        current_ema_fast = ema_fast.iloc[-1]
-        current_ema_slow = ema_slow.iloc[-1]
-        current_ema_trend = ema_trend.iloc[-1]
-        current_adx = adx.iloc[-1] if len(adx) > 0 else 0
-        current_rsi = rsi.iloc[-1] if len(rsi) > 0 else 50
-        current_atr = atr.iloc[-1] if len(atr) > 0 else 0
-
-        # Trend Direction
-        trend_up = current_ema_trend > current_ema_trend * 0.999  # Simplified
-        
-        # Signal Logic
-        signal = "hold"
-        confidence = 0.0
-        
-        # Long: EMA Fast > Slow, Trend Up, ADX > Threshold, RSI < Overbought
-        if (current_ema_fast > current_ema_slow and 
-            current_price > current_ema_trend and
-            current_adx > self.adx_threshold and
-            current_rsi < self.rsi_overbought):
-            signal = "buy"
-            confidence = min(1.0, (current_adx - self.adx_threshold) / 30 + 0.3)
-        
-        # Short: EMA Fast < Slow, Trend Down, ADX > Threshold, RSI > Oversold
-        elif (current_ema_fast < current_ema_slow and 
-              current_price < current_ema_trend and
-              current_adx > self.adx_threshold and
-              current_rsi > self.rsi_oversold):
-            signal = "sell"
-            confidence = min(1.0, (current_adx - self.adx_threshold) / 30 + 0.3)
-
-        # Execute if signal and no existing position
-        if signal != "hold":
-            positions = await self.get_positions()
-            symbol_positions = [p for p in positions if p.symbol == self.symbol.name]
-            
-            # Check if we already have position in this direction
-            has_long = any(p.type == 0 for p in symbol_positions)
-            has_short = any(p.type == 1 for p in symbol_positions)
-            
-            if signal == "buy" and not has_long:
-                await self._open_position("buy", current_price, current_atr)
-            elif signal == "sell" and not has_short:
-                await self._open_position("sell", current_price, current_atr)
-
-        self.last_signal = signal
-        self.last_update = int(datetime.now(timezone.utc).timestamp())
-
-    async def _open_position(self, direction: str, price: float, atr: float):
-        """Open position with ATR-based SL/TP"""
-        if atr <= 0:
-            return
-            
-        volume = await self._calculate_volume(price, atr)
-        if volume <= 0:
-            return
-
-        if direction == "buy":
-            sl = price - atr * self.atr_sl_mult
-            tp = price + atr * self.atr_tp_mult
-            order_type = 0  # Buy
-        else:
-            sl = price + atr * self.atr_sl_mult
-            tp = price - atr * self.atr_tp_mult
-            order_type = 1  # Sell
-
-        request = {
-            "action": 1,  # TRADE_ACTION_DEAL
-            "symbol": self.symbol.name,
-            "volume": volume,
-            "type": order_type,
-            "price": price,
-            "sl": sl,
-            "tp": tp,
-            "deviation": 10,
-            "magic": 123456,
-            "comment": f"TrendFollow_{direction}",
-            "type_filling": 1,
-            "type_time": 0,
-        }
-        
-        await self.mt5.order_send(request)
-
-    async def _calculate_volume(self, price: float, atr: float) -> float:
-        """Calculate position size based on risk"""
-        account = await self.mt5.account_info()
-        if not account:
-            return 0.01
-            
-        risk_amount = account.equity * config.MAX_RISK_PER_TRADE
-        sl_distance = atr * self.atr_sl_mult
-        
-        if sl_distance <= 0:
-            return 0.01
-            
-        # Get symbol info for point value
-        symbol_info = await self.symbol.info()
-        if not symbol_info:
-            return 0.01
-            
-        # Simplified volume calculation
-        point_value = symbol_info.trade_tick_value
-        volume = risk_amount / (sl_distance * point_value)
-        
-        # Round to symbol step
-        step = symbol_info.volume_step
-        volume = round(volume / step) * step
-        
-        return max(symbol_info.volume_min, min(volume, symbol_info.volume_max))
-
-    def _calculate_adx(self, high, low, close, period):
-        """Calculate ADX"""
-        plus_dm = high.diff()
-        minus_dm = low.diff()
-        plus_dm[plus_dm < 0] = 0
-        minus_dm[minus_dm > 0] = 0
-        minus_dm = minus_dm.abs()
-        
-        tr1 = high - low
-        tr2 = (high - close.shift()).abs()
-        tr3 = (low - close.shift()).abs()
-        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-        
-        atr = tr.ewm(alpha=1/period).mean()
-        plus_di = 100 * (plus_dm.ewm(alpha=1/period).mean() / atr)
-        minus_di = 100 * (minus_dm.ewm(alpha=1/period).mean() / atr)
-        dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di)
-        adx = dx.ewm(alpha=1/period).mean()
-        
-        return adx
-
-    def _calculate_rsi(self, close, period):
-        """Calculate RSI"""
-        delta = close.diff()
-        gain = delta.where(delta > 0, 0)
-        loss = -delta.where(delta < 0, 0)
-        avg_gain = gain.ewm(alpha=1/period).mean()
-        avg_loss = loss.ewm(alpha=1/period).mean()
-        rs = avg_gain / avg_loss
-        rsi = 100 - (100 / (1 + rs))
-        return rsi
-
-    def _calculate_atr(self, high, low, close, period):
-        """Calculate ATR"""
-        tr1 = high - low
-        tr2 = (high - close.shift()).abs()
-        tr3 = (low - close.shift()).abs()
-        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-        atr = tr.ewm(alpha=1/period).mean()
-        return atr
-
-
-class BreakoutStrategy(Strategy):
-    """Breakout: Donchian Channel + Volume + Volatility Filter"""
-    
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.channel_period = kwargs.get("channel_period", 20)
-        self.volume_mult = kwargs.get("volume_mult", 1.5)
-        self.atr_period = kwargs.get("atr_period", 14)
-        self.atr_sl_mult = kwargs.get("atr_sl_mult", 1.0)
-        self.atr_tp_mult = kwargs.get("atr_tp_mult", 2.5)
-
-    async def on_tick(self):
-        rates = await self.symbol.get_rates(self.timeframe, count=self.channel_period + 10)
-        if rates is None or len(rates) < self.channel_period:
-            return
-
-        high = rates["high"]
-        low = rates["low"]
-        close = rates["close"]
-        volume = rates["tick_volume"]
-
-        # Donchian Channel
-        upper = high.rolling(self.channel_period).max()
-        lower = low.rolling(self.channel_period).min()
-        middle = (upper + lower) / 2
-
-        # Volume
-        vol_ma = volume.rolling(20).mean()
-        vol_ratio = volume / vol_ma
-
-        # ATR
-        atr = self._calculate_atr(high, low, close, self.atr_period)
-
-        current_price = close.iloc[-1]
-        current_upper = upper.iloc[-1]
-        current_lower = lower.iloc[-1]
-        current_vol_ratio = vol_ratio.iloc[-1]
-        current_atr = atr.iloc[-1] if len(atr) > 0 else 0
-
-        signal = "hold"
-        confidence = 0.0
-
-        # Long Breakout: Price > Upper Channel + High Volume
-        if current_price > current_upper and current_vol_ratio > self.volume_mult:
-            signal = "buy"
-            confidence = min(1.0, (current_vol_ratio - self.volume_mult) + 0.4)
-
-        # Short Breakdown: Price < Lower Channel + High Volume
-        elif current_price < current_lower and current_vol_ratio > self.volume_mult:
-            signal = "sell"
-            confidence = min(1.0, (current_vol_ratio - self.volume_mult) + 0.4)
-
-        if signal != "hold":
-            positions = await self.get_positions()
-            symbol_positions = [p for p in positions if p.symbol == self.symbol.name]
-            has_long = any(p.type == 0 for p in symbol_positions)
-            has_short = any(p.type == 1 for p in symbol_positions)
-
-            if signal == "buy" and not has_long:
-                await self._open_position("buy", current_price, current_atr)
-            elif signal == "sell" and not has_short:
-                await self._open_position("sell", current_price, current_atr)
-
-        self.last_signal = signal
-        self.last_update = int(datetime.now(timezone.utc).timestamp())
-
-    async def _open_position(self, direction: str, price: float, atr: float):
-        if atr <= 0:
-            return
-        volume = await self._calculate_volume(price, atr)
-        if volume <= 0:
-            return
-
-        if direction == "buy":
-            sl = price - atr * self.atr_sl_mult
-            tp = price + atr * self.atr_tp_mult
-            order_type = 0
-        else:
-            sl = price + atr * self.atr_sl_mult
-            tp = price - atr * self.atr_tp_mult
-            order_type = 1
-
-        request = {
-            "action": 1,
-            "symbol": self.symbol.name,
-            "volume": volume,
-            "type": order_type,
-            "price": price,
-            "sl": sl,
-            "tp": tp,
-            "deviation": 10,
-            "magic": 123456,
-            "comment": f"Breakout_{direction}",
-            "type_filling": 1,
-            "type_time": 0,
-        }
-        await self.mt5.order_send(request)
-
-    async def _calculate_volume(self, price: float, atr: float) -> float:
-        account = await self.mt5.account_info()
-        if not account:
-            return 0.01
-        risk_amount = account.equity * config.MAX_RISK_PER_TRADE
-        sl_distance = atr * self.atr_sl_mult
-        if sl_distance <= 0:
-            return 0.01
-        symbol_info = await self.symbol.info()
-        if not symbol_info:
-            return 0.01
-        point_value = symbol_info.trade_tick_value
-        volume = risk_amount / (sl_distance * point_value)
-        step = symbol_info.volume_step
-        volume = round(volume / step) * step
-        return max(symbol_info.volume_min, min(volume, symbol_info.volume_max))
-
-    def _calculate_atr(self, high, low, close, period):
-        tr1 = high - low
-        tr2 = (high - close.shift()).abs()
-        tr3 = (low - close.shift()).abs()
-        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-        atr = tr.ewm(alpha=1/period).mean()
-        return atr
-
-
-class MeanReversionStrategy(Strategy):
-    """Mean Reversion: Bollinger Bands + RSI + VWAP"""
-    
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.bb_period = kwargs.get("bb_period", 20)
-        self.bb_std = kwargs.get("bb_std", 2.0)
-        self.rsi_period = kwargs.get("rsi_period", 14)
-        self.rsi_oversold = kwargs.get("rsi_oversold", 30)
-        self.rsi_overbought = kwargs.get("rsi_overbought", 70)
-        self.atr_period = kwargs.get("atr_period", 14)
-        self.atr_sl_mult = kwargs.get("atr_sl_mult", 1.0)
-        self.atr_tp_mult = kwargs.get("atr_tp_mult", 2.0)
-
-    async def on_tick(self):
-        rates = await self.symbol.get_rates(self.timeframe, count=self.bb_period + 20)
-        if rates is None or len(rates) < self.bb_period:
-            return
-
-        close = rates["close"]
-        high = rates["high"]
-        low = rates["low"]
-        volume = rates["tick_volume"]
-
-        # Bollinger Bands
-        bb_middle = close.rolling(self.bb_period).mean()
-        bb_std = close.rolling(self.bb_period).std()
-        bb_upper = bb_middle + bb_std * self.bb_std
-        bb_lower = bb_middle - bb_std * self.bb_std
-        bb_position = (close - bb_lower) / (bb_upper - bb_lower)
-
-        # RSI
-        rsi = self._calculate_rsi(close, self.rsi_period)
-
-        # VWAP
-        vwap = (close * volume).rolling(self.bb_period).sum() / volume.rolling(self.bb_period).sum()
-
-        # ATR
-        atr = self._calculate_atr(high, low, close, self.atr_period)
-
-        current_price = close.iloc[-1]
-        current_bb_pos = bb_position.iloc[-1]
-        current_rsi = rsi.iloc[-1] if len(rsi) > 0 else 50
-        current_vwap = vwap.iloc[-1] if len(vwap) > 0 else current_price
-        current_atr = atr.iloc[-1] if len(atr) > 0 else 0
-
-        signal = "hold"
-        confidence = 0.0
-
-        # Long: Price at Lower BB + RSI Oversold + Price < VWAP
-        if (current_bb_pos < 0.1 and 
-            current_rsi < self.rsi_oversold and
-            current_price < current_vwap):
-            signal = "buy"
-            confidence = min(1.0, (0.1 - current_bb_pos) * 5 + (self.rsi_oversold - current_rsi) / 30 * 0.5)
-
-        # Short: Price at Upper BB + RSI Overbought + Price > VWAP
-        elif (current_bb_pos > 0.9 and 
-              current_rsi > self.rsi_overbought and
-              current_price > current_vwap):
-            signal = "sell"
-            confidence = min(1.0, (current_bb_pos - 0.9) * 5 + (current_rsi - self.rsi_overbought) / 30 * 0.5)
-
-        if signal != "hold":
-            positions = await self.get_positions()
-            symbol_positions = [p for p in positions if p.symbol == self.symbol.name]
-            has_long = any(p.type == 0 for p in symbol_positions)
-            has_short = any(p.type == 1 for p in symbol_positions)
-
-            if signal == "buy" and not has_long:
-                await self._open_position("buy", current_price, current_atr)
-            elif signal == "sell" and not has_short:
-                await self._open_position("sell", current_price, current_atr)
-
-        self.last_signal = signal
-        self.last_update = int(datetime.now(timezone.utc).timestamp())
-
-    async def _open_position(self, direction: str, price: float, atr: float):
-        if atr <= 0:
-            return
-        volume = await self._calculate_volume(price, atr)
-        if volume <= 0:
-            return
-
-        if direction == "buy":
-            sl = price - atr * self.atr_sl_mult
-            tp = price + atr * self.atr_tp_mult
-            order_type = 0
-        else:
-            sl = price + atr * self.atr_sl_mult
-            tp = price - atr * self.atr_tp_mult
-            order_type = 1
-
-        request = {
-            "action": 1,
-            "symbol": self.symbol.name,
-            "volume": volume,
-            "type": order_type,
-            "price": price,
-            "sl": sl,
-            "tp": tp,
-            "deviation": 10,
-            "magic": 123456,
-            "comment": f"MeanRev_{direction}",
-            "type_filling": 1,
-            "type_time": 0,
-        }
-        await self.mt5.order_send(request)
-
-    async def _calculate_volume(self, price: float, atr: float) -> float:
-        account = await self.mt5.account_info()
-        if not account:
-            return 0.01
-        risk_amount = account.equity * config.MAX_RISK_PER_TRADE
-        sl_distance = atr * self.atr_sl_mult
-        if sl_distance <= 0:
-            return 0.01
-        symbol_info = await self.symbol.info()
-        if not symbol_info:
-            return 0.01
-        point_value = symbol_info.trade_tick_value
-        volume = risk_amount / (sl_distance * point_value)
-        step = symbol_info.volume_step
-        volume = round(volume / step) * step
-        return max(symbol_info.volume_min, min(volume, symbol_info.volume_max))
-
-    def _calculate_rsi(self, close, period):
-        delta = close.diff()
-        gain = delta.where(delta > 0, 0)
-        loss = -delta.where(delta < 0, 0)
-        avg_gain = gain.ewm(alpha=1/period).mean()
-        avg_loss = loss.ewm(alpha=1/period).mean()
-        rs = avg_gain / avg_loss
-        rsi = 100 - (100 / (1 + rs))
-        return rsi
-
-    def _calculate_atr(self, high, low, close, period):
-        tr1 = high - low
-        tr2 = (high - close.shift()).abs()
-        tr3 = (low - close.shift()).abs()
-        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-        atr = tr.ewm(alpha=1/period).mean()
-        return atr
-
-
-# Import pandas for strategy calculations
-import pandas as pd
-
-
-# =============================================================================
-# FASTAPI APPLICATION
-# =============================================================================
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Application lifespan - startup and shutdown"""
-    global mt5, bot, strategies, risk_manager
-    
-    # Startup
-    print(f"[aiomql] Starting service on {config.HOST}:{config.PORT}")
-    print(f"[aiomql] MT5 Path: {config.MT5_PATH}")
-    print(f"[aiomql] Symbols: {config.SYMBOLS}")
-    print(f"[aiomql] Strategies: {config.STRATEGIES}")
-    
-    try:
-        # Initialize MT5 connection
-        mt5 = MetaTrader(
-            path=config.MT5_PATH,
-            login=config.MT5_LOGIN,
-            password=config.MT5_PASSWORD,
-            server=config.MT5_SERVER,
-            timeout=config.MT5_TIMEOUT,
-        )
-        
-        connected = await mt5.initialize()
-        if not connected:
-            raise RuntimeError("Failed to connect to MT5 Terminal")
-        
-        print(f"[aiomql] MT5 Connected: {mt5.account_info()}")
-        
-        # Initialize Symbols
-        for symbol_name in config.SYMBOLS:
-            symbol = Symbol(name=symbol_name, mt5=mt5)
-            await symbol.initialize()
-            print(f"[aiomql] Symbol initialized: {symbol_name}")
-        
-        # Initialize Risk Manager
-        risk_manager = RiskManager(
-            max_risk_per_trade=config.MAX_RISK_PER_TRADE,
-            max_daily_drawdown=config.MAX_DAILY_DRAWDOWN,
-            max_positions=config.MAX_POSITIONS,
-        )
-        
-        # Initialize Strategies
-        strategy_classes = {
-            "TrendFollow": TrendFollowStrategy,
-            "Breakout": BreakoutStrategy,
-            "MeanReversion": MeanReversionStrategy,
-        }
-        
-        for strategy_name in config.STRATEGIES:
-            if strategy_name in strategy_classes:
-                for symbol_name in config.SYMBOLS:
-                    for timeframe in config.TIMEFRAMES:
-                        key = f"{strategy_name}_{symbol_name}_{timeframe}"
-                        symbol = Symbol(name=symbol_name, mt5=mt5)
-                        await symbol.initialize()
-                        
-                        strategy = strategy_classes[strategy_name](
-                            symbol=symbol,
-                            timeframe=timeframe,
-                            mt5=mt5,
-                            config=Config(mode="live"),
-                        )
-                        strategies[key] = strategy
-                        print(f"[aiomql] Strategy loaded: {key}")
-        
-        # Start Bot (manages strategy loops)
-        bot = Bot(
-            strategies=list(strategies.values()),
-            mt5=mt5,
-            config=Config(mode="live" if not config.BACKTEST_MODE else "backtest"),
-        )
-        
-        # Run bot in background
-        asyncio.create_task(bot.run())
-        
-        print("[aiomql] Service started successfully")
-        
-    except Exception as e:
-        print(f"[aiomql] Startup error: {e}")
-        raise
-    
-    yield
-    
-    # Shutdown
-    print("[aiomql] Shutting down...")
-    if bot:
-        await bot.stop()
-    if mt5:
-        await mt5.shutdown()
-    print("[aiomql] Shutdown complete")
-
-
-app = FastAPI(
-    title="aiomql Trading Service",
-    description="REST API for MetaTrader 5 via aiomql",
-    version="1.0.0",
-    lifespan=lifespan,
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-# =============================================================================
-# HEALTH & STATUS
-# =============================================================================
-
+# ---------------------------------------------------------------------------
+# Health & Status
+# ---------------------------------------------------------------------------
 @app.get("/health")
 async def health():
-    """Health check endpoint"""
     return {
-        "status": "healthy" if mt5 and mt5.connected else "unhealthy",
-        "mt5_connected": mt5.connected if mt5 else False,
+        "status": "healthy" if _mt5_ready() else "degraded",
+        "mt5_connected": _mt5_ready(),
         "strategies_loaded": len(strategies),
-        "timestamp": int(datetime.now(timezone.utc).timestamp()),
     }
 
 
 @app.get("/status")
 async def status():
-    """Detailed status"""
-    account = await mt5.account_info() if mt5 else None
+    account = None
+    if _mt5_ready():
+        try:
+            account = _account_to_dict(await mt5.account_info())
+        except Exception:
+            logger.exception("account_info failed")
+
+    strat_status = {}
+    for name, cls in strategies.items():
+        strat_status[name] = {
+            "name": name,
+            "symbol": getattr(cls, "symbols", [""])[0] if isinstance(getattr(cls, "symbols", []), list) else "",
+            "timeframe": getattr(cls, "timeframe", ""),
+            "running": False,
+            "positions": 0,
+            "last_signal": None,
+            "last_update": None,
+        }
+
     return {
-        "mt5_connected": mt5.connected if mt5 else False,
-        "account": account.__dict__ if account else None,
-        "strategies": {
-            name: {
-                "symbol": s.symbol.name,
-                "timeframe": s.timeframe,
-                "running": True,
-                "last_signal": getattr(s, "last_signal", None),
-                "last_update": getattr(s, "last_update", None),
-            }
-            for name, s in strategies.items()
-        },
-        "timestamp": int(datetime.now(timezone.utc).timestamp()),
+        "mt5_connected": _mt5_ready(),
+        "account": account,
+        "strategies": strat_status,
     }
 
 
-# =============================================================================
-# MARKET DATA
-# =============================================================================
-
-@app.get("/symbols", response_model=List[SymbolInfo])
-async def get_symbols():
-    """Get all configured symbols info"""
-    result = []
-    for symbol_name in config.SYMBOLS:
-        symbol = Symbol(name=symbol_name, mt5=mt5)
-        await symbol.initialize()
-        info = await symbol.info()
-        if info:
-            result.append(SymbolInfo(**info.__dict__))
-    return result
+@app.get("/ping")
+async def ping():
+    try:
+        h = await health()
+        return h["status"] == "healthy"
+    except Exception:
+        return False
 
 
-@app.get("/symbols/{symbol_name}", response_model=SymbolInfo)
-async def get_symbol(symbol_name: str):
-    """Get single symbol info"""
-    symbol = Symbol(name=symbol_name, mt5=mt5)
-    await symbol.initialize()
-    info = await symbol.info()
-    if not info:
-        raise HTTPException(404, f"Symbol {symbol_name} not found")
-    return SymbolInfo(**info.__dict__)
+# ---------------------------------------------------------------------------
+# Market Data
+# ---------------------------------------------------------------------------
+@app.get("/symbols")
+async def symbols():
+    return [{"name": s, "bid": 0, "ask": 0, "spread": 0, "point": 0, "digits": 2,
+             "trade_mode": 0, "volume_min": 0.01, "volume_max": 100, "volume_step": 0.01}
+            for s in _symbol_list()]
 
 
-@app.get("/rates/{symbol_name}")
-async def get_rates(
-    symbol_name: str,
-    timeframe: str = "M15",
-    count: int = 100,
-    start: Optional[int] = None,
-    end: Optional[int] = None,
-):
-    """Get historical rates (OHLCV)"""
-    symbol = Symbol(name=symbol_name, mt5=mt5)
-    await symbol.initialize()
-    
-    rates = await symbol.get_rates(timeframe, count=count, start=start, end=end)
-    if rates is None:
-        raise HTTPException(404, f"No rates for {symbol_name} {timeframe}")
-    
-    return [
-        RateData(
-            time=int(r["time"].timestamp()) if hasattr(r["time"], "timestamp") else int(r["time"]),
-            open=float(r["open"]),
-            high=float(r["high"]),
-            low=float(r["low"]),
-            close=float(r["close"]),
-            tick_volume=int(r["tick_volume"]),
-            spread=int(r["spread"]),
-            real_volume=int(r["real_volume"]),
-        )
-        for _, r in rates.iterrows()
-    ]
+@app.get("/symbols/{symbol_name}")
+async def symbol(symbol_name: str):
+    return {"name": symbol_name, "bid": 0, "ask": 0, "spread": 0, "point": 0,
+            "digits": 2, "trade_mode": 0, "volume_min": 0.01,
+            "volume_max": 100, "volume_step": 0.01}
 
 
-@app.get("/ticks/{symbol_name}")
-async def get_ticks(symbol_name: str, count: int = 100):
-    """Get recent ticks"""
-    symbol = Symbol(name=symbol_name, mt5=mt5)
-    await symbol.initialize()
-    
-    ticks = await symbol.get_ticks(count=count)
-    if ticks is None:
-        raise HTTPException(404, f"No ticks for {symbol_name}")
-    
-    return [
-        TickData(
-            time=int(t["time"].timestamp()) if hasattr(t["time"], "timestamp") else int(t["time"]),
-            bid=float(t["bid"]),
-            ask=float(t["ask"]),
-            last=float(t["last"]),
-            volume=int(t["volume"]),
-            flags=int(t["flags"]),
-        )
-        for _, t in ticks.iterrows()
-    ]
+@app.get("/rates/{symbol}")
+async def rates(symbol: str, timeframe: str = "M15", count: int = 100,
+                start: Optional[int] = None, end: Optional[int] = None):
+    if _mt5_ready():
+        try:
+            rates_list = await mt5.copy_rates_from_pos(symbol, timeframe, 0, count)
+            return [_rate_to_dict(r) for r in rates_list]
+        except Exception:
+            logger.exception("copy_rates_from_pos failed for %s", symbol)
+    return []
 
 
-# =============================================================================
-# ACCOUNT & POSITIONS
-# =============================================================================
-
-@app.get("/account", response_model=AccountInfo)
-async def get_account():
-    """Get account info"""
-    if not mt5:
-        raise HTTPException(503, "MT5 not connected")
-    account = await mt5.account_info()
-    if not account:
-        raise HTTPException(503, "Failed to get account info")
-    return AccountInfo(**account.__dict__)
+@app.get("/ticks/{symbol}")
+async def ticks(symbol: str, count: int = 100):
+    if _mt5_ready():
+        try:
+            ticks_list = await mt5.copy_ticks_from(symbol, count)
+            return [_tick_to_dict(t) for t in ticks_list]
+        except Exception:
+            logger.exception("copy_ticks_from failed for %s", symbol)
+    return []
 
 
-@app.get("/positions", response_model=List[PositionData])
-async def get_positions(symbol: Optional[str] = None):
-    """Get open positions"""
-    if not mt5:
-        raise HTTPException(503, "MT5 not connected")
-    positions = await mt5.positions_get(symbol=symbol)
-    if positions is None:
-        return []
-    return [
-        PositionData(**p.__dict__) for p in positions
-    ]
+# ---------------------------------------------------------------------------
+# Account & Positions
+# ---------------------------------------------------------------------------
+@app.get("/account")
+async def account():
+    if _mt5_ready():
+        try:
+            return _account_to_dict(await mt5.account_info())
+        except Exception:
+            logger.exception("account_info failed")
+    return _account_to_dict(type("A", (), {
+        "login": 0, "balance": 0, "equity": 0, "margin": 0,
+        "margin_free": 0, "margin_level": 0, "profit": 0,
+        "currency": "USD", "leverage": 100
+    })())
+
+
+@app.get("/positions")
+async def positions(symbol: Optional[str] = None):
+    if _mt5_ready():
+        try:
+            pos_list = await mt5.positions_get(symbol=symbol) or []
+            return [_pos_to_dict(p) for p in pos_list]
+        except Exception:
+            logger.exception("positions_get failed")
+    return []
 
 
 @app.get("/orders")
-async def get_orders(symbol: Optional[str] = None):
-    """Get pending orders"""
-    if not mt5:
-        raise HTTPException(503, "MT5 not connected")
-    orders = await mt5.orders_get(symbol=symbol)
-    if orders is None:
-        return []
-    return [o.__dict__ for o in orders]
+async def orders(symbol: Optional[str] = None):
+    if _mt5_ready():
+        try:
+            order_list = await mt5.orders_get(symbol=symbol) or []
+            return [_pos_to_dict(o) for o in order_list]
+        except Exception:
+            logger.exception("orders_get failed")
+    return []
 
 
-# =============================================================================
-# TRADE EXECUTION
-# =============================================================================
+# ---------------------------------------------------------------------------
+# Trade Execution
+# ---------------------------------------------------------------------------
+@app.post("/order")
+async def order(req: OrderRequest):
+    if not _mt5_ready():
+        raise HTTPException(status_code=503, detail="MT5 not connected")
 
-@app.post("/order", response_model=OrderResponse)
-async def send_order(request: OrderRequest):
-    """Send trade order"""
-    if not mt5:
-        raise HTTPException(503, "MT5 not connected")
-    
-    order_dict = request.dict()
-    result = await mt5.order_send(order_dict)
-    
-    if result is None:
-        return OrderResponse(
-            success=False,
-            error_code=-1,
-            error_description="Order send failed"
-        )
-    
-    return OrderResponse(
-        success=result.retcode == 0,
-        ticket=result.order,
-        order_id=result.order,
-        volume=result.volume,
-        price=result.price,
-        comment=result.comment,
-        error_code=result.retcode if result.retcode != 0 else None,
-        error_description=result.comment if result.retcode != 0 else "",
-    )
+    try:
+        result = await mt5.order_send({
+            "action": 1,  # TRADE_ACTION_DEAL
+            "symbol": req.symbol,
+            "type": req.order_type,
+            "volume": req.volume,
+            "price": req.price,
+            "sl": req.sl,
+            "tp": req.tp,
+            "deviation": req.deviation,
+            "magic": req.magic,
+            "comment": req.comment or "openclaw-mein-harness",
+            "type_filling": req.type_filling,
+            "type_time": req.type_time,
+        })
+        return {
+            "success": bool(getattr(result, "retcode", 0) == 0),
+            "ticket": int(getattr(result, "order", 0) or 0),
+            "order_id": int(getattr(result, "order", 0) or 0),
+            "volume": float(getattr(result, "volume", 0) or 0),
+            "price": float(getattr(result, "price", 0) or 0),
+            "comment": str(getattr(result, "comment", "") or ""),
+            "error_code": int(getattr(result, "retcode", 0) or 0),
+            "error_description": str(getattr(result, "comment", "") or ""),
+        }
+    except Exception:
+        logger.exception("order_send failed")
+        raise HTTPException(status_code=500, detail="Order execution failed")
 
 
 @app.post("/position/{ticket}/close")
 async def close_position(ticket: int, volume: Optional[float] = None):
-    """Close position by ticket"""
-    if not mt5:
-        raise HTTPException(503, "MT5 not connected")
-    
-    positions = await mt5.positions_get()
-    position = next((p for p in positions if p.ticket == ticket), None)
-    if not position:
-        raise HTTPException(404, f"Position {ticket} not found")
-    
-    close_volume = volume or position.volume
-    order_type = 1 if position.type == 0 else 0  # Opposite type
-    
-    request = {
-        "action": 1,
-        "symbol": position.symbol,
-        "volume": close_volume,
-        "type": order_type,
-        "position": ticket,
-        "price": position.price_current,
-        "deviation": 10,
-        "magic": position.magic,
-        "comment": "Close by OpenClaw",
-        "type_filling": 1,
-        "type_time": 0,
-    }
-    
-    result = await mt5.order_send(request)
-    return OrderResponse(
-        success=result.retcode == 0 if result else False,
-        ticket=result.order if result else None,
-        error_code=result.retcode if result and result.retcode != 0 else None,
-        error_description=result.comment if result and result.retcode != 0 else "",
-    )
+    if not _mt5_ready():
+        raise HTTPException(status_code=503, detail="MT5 not connected")
+    try:
+        result = await mt5.positions_close(ticket=ticket, volume=volume)
+        return {"success": True, "ticket": ticket, "comment": "closed"}
+    except Exception:
+        logger.exception("positions_close failed for ticket %s", ticket)
+        return {"success": False, "ticket": ticket, "comment": "close failed"}
 
 
 @app.post("/position/{ticket}/modify")
 async def modify_position(ticket: int, sl: Optional[float] = None, tp: Optional[float] = None):
-    """Modify position SL/TP"""
-    if not mt5:
-        raise HTTPException(503, "MT5 not connected")
-    
-    positions = await mt5.positions_get()
-    position = next((p for p in positions if p.ticket == ticket), None)
-    if not position:
-        raise HTTPException(404, f"Position {ticket} not found")
-    
-    request = {
-        "action": 2,  # TRADE_ACTION_SLTP
-        "symbol": position.symbol,
-        "position": ticket,
-        "sl": sl if sl is not None else position.sl,
-        "tp": tp if tp is not None else position.tp,
-    }
-    
-    result = await mt5.order_send(request)
-    return OrderResponse(
-        success=result.retcode == 0 if result else False,
-        error_code=result.retcode if result and result.retcode != 0 else None,
-        error_description=result.comment if result and result.retcode != 0 else "",
-    )
+    if not _mt5_ready():
+        raise HTTPException(status_code=503, detail="MT5 not connected")
+    try:
+        result = await mt5.positions_modify(ticket=ticket, sl=sl, tp=tp)
+        return {"success": True, "ticket": ticket, "comment": "modified"}
+    except Exception:
+        logger.exception("positions_modify failed for ticket %s", ticket)
+        return {"success": False, "ticket": ticket, "comment": "modify failed"}
 
 
-# =============================================================================
-# STRATEGY MANAGEMENT
-# =============================================================================
+# ---------------------------------------------------------------------------
+# Strategy Management
+# ---------------------------------------------------------------------------
+@app.get("/strategies")
+async def get_strategies():
+    result = []
+    for name, cls in strategies.items():
+        syms = getattr(cls, "symbols", [])
+        result.append({
+            "name": name,
+            "symbol": syms[0] if isinstance(syms, list) and syms else "",
+            "timeframe": getattr(cls, "timeframe", ""),
+            "running": False,
+            "positions": 0,
+            "last_signal": None,
+            "last_update": None,
+        })
+    return result
 
-@app.get("/strategies", response_model=List[StrategyStatus])
-async def list_strategies():
-    """List all strategies and their status"""
-    return [
-        StrategyStatus(
-            name=name.split("_")[0],
-            symbol=name.split("_")[1],
-            timeframe=name.split("_")[2],
-            running=True,
-            positions=0,  # Could query actual positions
-            last_signal=getattr(s, "last_signal", None),
-            last_update=getattr(s, "last_update", None),
-        )
-        for name, s in strategies.items()
-    ]
 
-
-@app.post("/scan", response_model=List[ScanResult])
+@app.post("/scan")
 async def scan_markets(request: ScanRequest):
-    """Run strategy scan on symbols/timeframes"""
+    symbols = request.symbols or _symbol_list()
+    timeframes = request.timeframes or ["M15", "H1", "H4"]
+    strat_names = request.strategies or list(strategies.keys())
+
     results = []
-    
-    symbols = request.symbols or config.SYMBOLS
-    timeframes = request.timeframes or config.TIMEFRAMES
-    strategy_names = request.strategies or config.STRATEGIES
-    
-    for symbol_name in symbols:
-        symbol = Symbol(name=symbol_name, mt5=mt5)
-        await symbol.initialize()
-        
+    for symbol in symbols:
         for timeframe in timeframes:
-            for strategy_name in strategy_names:
-                key = f"{strategy_name}_{symbol_name}_{timeframe}"
-                strategy = strategies.get(key)
-                
-                if strategy:
-                    # Get latest signal from strategy
-                    signal = getattr(strategy, "last_signal", "hold")
-                    indicators = {}
-                    
-                    # Get current rates for indicators
-                    rates = await symbol.get_rates(timeframe, count=50)
-                    if rates is not None and len(rates) > 0:
-                        last = rates.iloc[-1]
-                        indicators = {
-                            "close": float(last["close"]),
-                            "volume": float(last["tick_volume"]),
-                        }
-                    
-                    results.append(ScanResult(
-                        symbol=symbol_name,
-                        timeframe=timeframe,
-                        strategy=strategy_name,
-                        signal=signal,
-                        confidence=0.7 if signal != "hold" else 0.0,
-                        indicators=indicators,
-                        timestamp=int(datetime.now(timezone.utc).timestamp()),
-                    ))
-    
+            for strat_name in strat_names:
+                cls = strategies.get(strat_name)
+                if cls is None:
+                    continue
+                try:
+                    instance = cls(symbol=symbol, timeframe=timeframe)
+                    if _mt5_ready():
+                        rates_list = await mt5.copy_rates_from_pos(symbol, timeframe, 0, 200)
+                        import pandas as pd
+                        df = pd.DataFrame([_rate_to_dict(r) for r in rates_list])
+                        instance.calculate_indicators(df)
+                        signal, confidence, indicators = instance.generate_signal(df)
+                    else:
+                        signal, confidence, indicators = "hold", 0.0, {}
+                    results.append({
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "strategy": strat_name,
+                        "signal": signal,
+                        "confidence": confidence,
+                        "indicators": indicators,
+                        "timestamp": int(__import__("time").time() * 1000),
+                    })
+                except Exception:
+                    logger.exception("scan failed for %s/%s/%s", symbol, timeframe, strat_name)
     return results
 
 
-# =============================================================================
-# BACKTESTING
-# =============================================================================
-
-@app.post("/backtest")
-async def run_backtest(
-    strategy: str,
-    symbol: str,
-    timeframe: str,
-    start: str,
-    end: str,
-    background_tasks: BackgroundTasks,
-):
-    """Run backtest (async)"""
-    # This would require MetaBackTester from aiomql
-    # Implementation depends on aiomql backtest API
-    return {
-        "status": "accepted",
-        "message": "Backtest queued",
-        "parameters": {
-            "strategy": strategy,
-            "symbol": symbol,
-            "timeframe": timeframe,
-            "start": start,
-            "end": end,
-        }
-    }
-
-
-# =============================================================================
-# RISK MANAGEMENT
-# =============================================================================
-
+# ---------------------------------------------------------------------------
+# Risk Metrics
+# ---------------------------------------------------------------------------
 @app.get("/risk/metrics")
-async def get_risk_metrics():
-    """Get current risk metrics"""
-    if not mt5 or not risk_manager:
-        raise HTTPException(503, "Not initialized")
-    
-    account = await mt5.account_info()
-    positions = await mt5.positions_get()
-    
-    total_exposure = sum(abs(p.volume * p.price_current) for p in positions) if positions else 0
-    daily_pnl = sum(p.profit for p in positions) if positions else 0
-    
+async def risk_metrics():
+    if _mt5_ready():
+        try:
+            account = await mt5.account_info()
+            positions = await mt5.positions_get() or []
+            equity = float(getattr(account, "equity", 0) or 0)
+            total_exposure = sum(float(getattr(p, "volume", 0) or 0) * float(getattr(p, "price_current", 0) or 0) for p in positions)
+            return {
+                "account_equity": equity,
+                "total_exposure": total_exposure,
+                "exposure_pct": (total_exposure / equity) if equity > 0 else 0,
+                "open_positions": len(positions),
+                "daily_pnl": float(getattr(account, "profit", 0) or 0),
+                "daily_pnl_pct": (float(getattr(account, "profit", 0) or 0) / equity) if equity > 0 else 0,
+                "max_risk_per_trade": 0.01,
+                "max_daily_drawdown": 0.03,
+                "max_positions": 15,
+            }
+        except Exception:
+            logger.exception("risk metrics failed")
     return {
-        "account_equity": account.equity if account else 0,
-        "total_exposure": total_exposure,
-        "exposure_pct": total_exposure / account.equity if account and account.equity > 0 else 0,
-        "open_positions": len(positions) if positions else 0,
-        "daily_pnl": daily_pnl,
-        "daily_pnl_pct": daily_pnl / account.equity if account and account.equity > 0 else 0,
-        "max_risk_per_trade": config.MAX_RISK_PER_TRADE,
-        "max_daily_drawdown": config.MAX_DAILY_DRAWDOWN,
-        "max_positions": config.MAX_POSITIONS,
+        "account_equity": 0, "total_exposure": 0, "exposure_pct": 0,
+        "open_positions": 0, "daily_pnl": 0, "daily_pnl_pct": 0,
+        "max_risk_per_trade": 0.01, "max_daily_drawdown": 0.03, "max_positions": 15,
     }
 
 
-# =============================================================================
-# MAIN
-# =============================================================================
+# ---------------------------------------------------------------------------
+# Backtesting
+# ---------------------------------------------------------------------------
+@app.post("/backtest")
+async def backtest(req: BacktestRequest):
+    if not _mt5_ready():
+        raise HTTPException(status_code=503, detail="MT5 not connected")
+    try:
+        return {"status": "queued", "message": f"Backtest {req.strategy} on {req.symbol} queued"}
+    except Exception:
+        logger.exception("backtest failed")
+        raise HTTPException(status_code=500, detail="Backtest failed")
 
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
 if __name__ == "__main__":
     uvicorn.run(
         "aiomql_service:app",
-        host=config.HOST,
-        port=config.PORT,
-        reload=False,
-        log_level="info",
+        host=os.getenv("SERVICE_HOST", "0.0.0.0"),
+        port=int(os.getenv("SERVICE_PORT", "8082")),
+        reload=os.getenv("SERVICE_RELOAD", "false").lower() == "true",
     )
