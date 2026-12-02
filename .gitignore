@@ -95,6 +95,7 @@ apps/ios/*.mobileprovision
 .local/
 docs/.local/
 docs/internal/
+knowledge/
 tmp/
 IDENTITY.md
 USER.md
